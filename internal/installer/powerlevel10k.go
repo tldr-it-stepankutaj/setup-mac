@@ -118,18 +118,51 @@ func (p *Powerlevel10kInstaller) applyStyle(ctx context.Context, homeDir, style 
 		"powerlevel10k", "config", fmt.Sprintf("p10k-%s.zsh", style))
 	dstConfig := filepath.Join(homeDir, ".p10k.zsh")
 
+	applied := false
 	if _, err := os.Stat(dstConfig); err == nil {
 		ui.PrintInfo(fmt.Sprintf("~/.p10k.zsh already exists — keeping it (style %q not applied)", style))
 	} else {
 		if _, err := p.ctx.Executor.Run(ctx, "cp", srcConfig, dstConfig); err != nil {
 			return fmt.Errorf("copy %s -> %s: %w", srcConfig, dstConfig, err)
 		}
+		applied = true
 		if !p.ctx.DryRun {
 			ui.PrintSuccess(fmt.Sprintf("Applied Powerlevel10k style: %s", style))
 		}
 	}
 
-	return p.ensureP10kSourceLine(homeDir)
+	if err := p.ensureP10kSourceLine(homeDir); err != nil {
+		return err
+	}
+
+	// Only offer the wizard for a freshly applied preset; an existing
+	// ~/.p10k.zsh is already the user's own configuration.
+	if applied {
+		p.offerConfigureWizard(ctx)
+	}
+	return nil
+}
+
+// offerConfigureWizard offers to run `p10k configure` right after a preset
+// was applied, so the user can fine-tune the prompt (colors, separators,
+// time, transient prompt...) in the same terminal session. Interactive mode
+// only; a failure or a declined prompt never fails the install.
+func (p *Powerlevel10kInstaller) offerConfigureWizard(ctx context.Context) {
+	if !p.ctx.Config.Settings.Interactive || p.ctx.Prompt == nil {
+		return
+	}
+
+	run, err := p.ctx.Prompt.Confirm("Run `p10k configure` now to fine-tune the prompt?", true)
+	if err != nil || !run {
+		ui.PrintInfo("Skipped — run `p10k configure` any time to customize the prompt")
+		return
+	}
+
+	// p10k is a zsh function that only exists in an interactive shell that
+	// has loaded ~/.zshrc, hence `zsh -ic`.
+	if err := p.ctx.Executor.RunInteractive(ctx, "zsh", "-ic", "p10k configure"); err != nil {
+		ui.PrintWarning(fmt.Sprintf("p10k configure did not finish (%v) — run it manually in a new terminal", err))
+	}
 }
 
 // ensureP10kSourceLine appends the canonical `source ~/.p10k.zsh` snippet
